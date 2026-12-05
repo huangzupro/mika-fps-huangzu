@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: mika-fps
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server.js
