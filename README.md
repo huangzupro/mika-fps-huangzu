@@ -33,3 +33,13 @@ node server.js
 ```
 
 Render 部署：Build Command 填 `npm install`，Start Command 填 `node server.js`。
+
+---
+
+## PL 电竞俱乐部（Android / AndLua）
+
+《和平精英》陪玩/代练服务的 AndLua 客户端，v4.70。
+
+- APK：`apk/PL电竞_4.70.apk`
+- 源码：`plclub/`
+- 详见 [plclub/README.md](plclub/README.md)

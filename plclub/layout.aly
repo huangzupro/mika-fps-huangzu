@@ -1,0 +1,149 @@
+{
+  LinearLayout;
+  layout_width="fill";
+  layout_height="fill";
+  orientation="vertical";
+  background="#1E1E24"; -- 深灰背景色
+  {
+    -- 顶部标题栏
+    LinearLayout;
+    layout_width="fill";
+    layout_height="60dp";
+    background="#2A2A35"; -- 稍浅的顶部背景
+    gravity="center_vertical";
+    paddingLeft="20dp";
+    paddingRight="20dp";
+    {
+      TextView;
+      text="PL CLUB FRAMEWORK";
+      textSize="18sp";
+      textColor="#FFFFFF";
+      textStyle="bold";
+      layout_weight="1";
+    };
+  };
+
+  -- 中部内容区（滚动视图）
+  ScrollView;
+  layout_width="fill";
+  layout_height="0dp";
+  layout_weight="1";
+  {
+    LinearLayout;
+    layout_width="fill";
+    layout_height="fill";
+    orientation="vertical";
+    padding="20dp";
+
+    -- 信息卡片 1
+    {
+      LinearLayout;
+      layout_width="fill";
+      layout_height="100dp";
+      background="#2A2A35";
+      orientation="vertical";
+      padding="15dp";
+      layout_marginBottom="15dp";
+      {
+        TextView;
+        text="Club Status";
+        textSize="14sp";
+        textColor="#AAAAAA";
+      };
+      {
+        TextView;
+        text="Active / Level 1";
+        textSize="20sp";
+        textColor="#FF6B6B"; -- 强调色
+        textStyle="bold";
+        layout_marginTop="5dp";
+      };
+    };
+
+    -- 信息卡片 2
+    {
+      LinearLayout;
+      layout_width="fill";
+      layout_height="100dp";
+      background="#2A2A35";
+      orientation="vertical";
+      padding="15dp";
+      layout_marginBottom="15dp";
+      {
+        TextView;
+        text="Total Members";
+        textSize="14sp";
+        textColor="#AAAAAA";
+      };
+      {
+        TextView;
+        text="12 / 50";
+        textSize="20sp";
+        textColor="#FFFFFF";
+        textStyle="bold";
+        layout_marginTop="5dp";
+      };
+    };
+
+    -- 功能按钮区标题
+    {
+      TextView;
+      text="Quick Actions";
+      textSize="16sp";
+      textColor="#FFFFFF";
+      layout_marginTop="10dp";
+      layout_marginBottom="10dp";
+    };
+
+    -- 按钮 1：成员管理
+    {
+      Button;
+      id="btn_members";
+      text="Manage Members";
+      textColor="#FFFFFF";
+      textSize="16sp";
+      background="#3A3A45";
+      layout_width="fill";
+      layout_height="50dp";
+      layout_marginBottom="10dp";
+    };
+
+    -- 按钮 2：赛事列表
+    {
+      Button;
+      id="btn_events";
+      text="Event Schedule";
+      textColor="#FFFFFF";
+      textSize="16sp";
+      background="#3A3A45";
+      layout_width="fill";
+      layout_height="50dp";
+      layout_marginBottom="10dp";
+    };
+
+    -- 按钮 3：退出
+    {
+      Button;
+      id="btn_exit";
+      text="Exit Framework";
+      textColor="#FF6B6B";
+      textSize="16sp";
+      background="#2A2A35";
+      layout_width="fill";
+      layout_height="50dp";
+    };
+  };
+
+  -- 底部导航栏
+  LinearLayout;
+  layout_width="fill";
+  layout_height="50dp";
+  background="#2A2A35";
+  gravity="center";
+  {
+    TextView;
+    text="Home | Settings | Profile";
+    textSize="12sp";
+    textColor="#AAAAAA";
+  };
+}

@@ -1,0 +1,24 @@
+--名称
+appname="PL电竞"
+--版本号
+appver="4.70"
+--版本
+appcode="1"
+--SDK
+appsdk="17"
+--包名
+packagename="com.huangzu.plclub"
+--调试模式
+debugmode=false
+--应用权限
+user_permission={
+  "ACCESS_NETWORK_STATE",
+  "INTERNET",
+  "READ_EXTERNAL_STORAGE",
+  "SYSTEM_ALERT_WINDOW",
+  "WRITE_EXTERNAL_STORAGE",
+}
+--跳过编译
+skip_compilation={
+
+}
