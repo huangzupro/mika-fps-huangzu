@@ -5,7 +5,7 @@ appver="4.70"
 --版本
 appcode="1"
 --SDK
-appsdk="17"
+appsdk="28"
 --包名
 packagename="com.huangzu.plclub"
 --调试模式
@@ -14,9 +14,9 @@ debugmode=false
 user_permission={
   "ACCESS_NETWORK_STATE",
   "INTERNET",
-  "READ_EXTERNAL_STORAGE",
-  "SYSTEM_ALERT_WINDOW",
-  "WRITE_EXTERNAL_STORAGE",
+  "POST_NOTIFICATIONS",
+  "REQUEST_INSTALL_PACKAGES",
+  "VIBRATE",
 }
 --跳过编译
 skip_compilation={

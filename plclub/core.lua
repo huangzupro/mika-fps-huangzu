@@ -11,10 +11,476 @@ import "android.widget.*"
 import "android.view.*"
 import "android.graphics.*"
 import "android.content.Intent"
+
+-- ==========================================
+-- 1.1 卡密联网验证（服务端随机生成，一次性使用）
+-- ==========================================
+-- 卡密服务端地址：改成你自己的 worker 域名（末尾不要加斜杠）
+KEY_SERVER = "https://uikei.cc.cd"
+
+-- 联网验证卡密：回调 cb(ok, days)
+function verifyKeyOnline(key, cb)
+    key = tostring(key or "")
+    if key == "" then
+        if cb then cb(false, 0) end
+        return
+    end
+
+    -- 旧卡密兼容（可选）：HGSM=永久，PLNB=30天
+    if key == "HGSM" then if cb then cb(true, 0) end return end
+    if key == "PLNB" then if cb then cb(true, 30) end return end
+
+    local url = KEY_SERVER .. "/api/key/verify"
+    local body = '{"key":"' .. key:gsub('"', '\\"') .. '"}'
+
+    Thread(function()
+        local ok, result = pcall(function()
+            local conn = java.net.URL(url).openConnection()
+            conn.setRequestMethod("POST")
+            conn.setDoOutput(true)
+            conn.setConnectTimeout(8000)
+            conn.setReadTimeout(8000)
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            local out = conn.getOutputStream()
+            out.write(body:getBytes("UTF-8"))
+            out.flush()
+            out.close()
+
+            local code = conn.getResponseCode()
+            local stream = conn.getInputStream()
+            if code >= 400 then stream = conn.getErrorStream() end
+            local reader = java.io.BufferedReader(java.io.InputStreamReader(stream, "UTF-8"))
+            local sb = java.lang.StringBuilder()
+            while true do
+                local line = reader.readLine()
+                if line == nil then break end
+                sb.append(line)
+            end
+            reader.close()
+            conn.disconnect()
+            return sb.toString()
+        end)
+
+        activity.runOnUiThread(Runnable({
+            run = function()
+                if not ok or result == nil then
+                    if cb then cb(false, 0) end
+                    return
+                end
+                local okFlag = result:find('"ok":%s*1') ~= nil
+                local days = tonumber(result:match('"days":%s*(%d+)')) or 0
+                if okFlag then
+                    if cb then cb(true, days) end
+                else
+                    if cb then cb(false, 0) end
+                end
+            end
+        }))
+    end).start()
+end
+
+-- 应用版本号（与 main.lua 关于页保持一致）
+APP_VERSION = "4.70"
+
+-- 服务器认证：App 启动时校验，回调 cb(ok, message)
+function verifyServerAuth(cb)
+    local url = KEY_SERVER .. "/api/auth?version=" .. APP_VERSION
+    Thread(function()
+        local ok, result = pcall(function()
+            local conn = java.net.URL(url).openConnection()
+            conn.setConnectTimeout(6000)
+            conn.setReadTimeout(6000)
+            local code = conn.getResponseCode()
+            local stream = conn.getInputStream()
+            if code >= 400 then stream = conn.getErrorStream() end
+            local reader = java.io.BufferedReader(java.io.InputStreamReader(stream, "UTF-8"))
+            local sb = java.lang.StringBuilder()
+            while true do
+                local line = reader.readLine()
+                if line == nil then break end
+                sb.append(line)
+            end
+            reader.close()
+            conn.disconnect()
+            return sb.toString()
+        end)
+        activity.runOnUiThread(Runnable({run = function()
+            if ok and result ~= nil and result:find('"ok":%s*1') then
+                if cb then cb(true, "认证通过") end
+            else
+                if cb then cb(false, "服务器认证失败，请检查网络") end
+            end
+        end}))
+    end).start()
+end
+
+-- 检查更新：打开网页下载页（可用网盘/下载页地址）
+-- ==========================================
+-- 邮箱用户系统（真实邮箱注册/登录，头像用邮箱头像）
+-- ==========================================
+-- 通用 POST JSON 请求（后台线程执行，结果回调 cb(ok, dataJson, errorMsg)）
+function httpPostJson(url, bodyStr, cb)
+    Thread(function()
+        local ok, result = pcall(function()
+            local conn = java.net.URL(url).openConnection()
+            conn.setRequestMethod("POST")
+            conn.setDoOutput(true)
+            conn.setConnectTimeout(8000)
+            conn.setReadTimeout(8000)
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            local out = conn.getOutputStream()
+            out.write(bodyStr:getBytes("UTF-8"))
+            out.flush()
+            out.close()
+            local code = conn.getResponseCode()
+            local stream = conn.getInputStream()
+            if code >= 400 then stream = conn.getErrorStream() end
+            local reader = java.io.BufferedReader(java.io.InputStreamReader(stream, "UTF-8"))
+            local sb = java.lang.StringBuilder()
+            while true do
+                local line = reader.readLine()
+                if line == nil then break end
+                sb.append(line)
+            end
+            reader.close()
+            conn.disconnect()
+            return sb.toString()
+        end)
+        activity.runOnUiThread(Runnable({run = function()
+            if ok and result ~= nil then
+                if cb then cb(result:find('"ok":%s*1') ~= nil, result) end
+            else
+                if cb then cb(false, "") end
+            end
+        end}))
+    end).start()
+end
+
+-- 从 JSON 字符串里取值的小工具
+function jsonGetString(json, key)
+    if not json then return "" end
+    return json:match('"' .. key .. '"%s*:%s*"([^"]*)"') or ""
+end
+
+-- 邮箱头像地址：服务端会返回，QQ 邮箱可用 QQ 头像
+function avatarUrlForEmail(email)
+    email = (email or ""):gsub("%s", ""):lower()
+    local qq = email:match("^(%d+)@qq%.com$")
+    if qq then
+        return "https://q1.qlogo.cn/g?b=qq&nk=" .. qq .. "&s=100"
+    end
+    return "https://www.gravatar.com/avatar/" .. email .. "?d=identicon&s=200"
+end
+
+-- 发送邮箱验证码：cb(ok, json)
+function sendEmailCode(email, purpose, cb)
+    local body = '{"email":"' .. email:gsub('"', '\\"') .. '"}'
+    httpPostJson(KEY_SERVER .. "/api/sendcode", body, cb)
+end
+
+function userRegister(email, pwd, nickname, code, cb)
+    local body = '{"email":"' .. email:gsub('"', '\\"') .. '","password":"'
+        .. pwd:gsub('"', '\\"') .. '","nickname":"' .. nickname:gsub('"', '\\"')
+        .. '","code":"' .. tostring(code or ""):gsub('"', '\\"') .. '"}'
+    httpPostJson(KEY_SERVER .. "/api/user/register", body, cb)
+end
+
+function userLogin(email, pwd, cb)
+    local body = '{"email":"' .. email:gsub('"', '\\"') .. '","password":"'
+        .. pwd:gsub('"', '\\"') .. '"}'
+    httpPostJson(KEY_SERVER .. "/api/user/login", body, cb)
+end
+
+-- 下载头像图片到本地缓存，返回本地路径
+function downloadAvatar(url, email)
+    local ok, path = pcall(function()
+        local dir = activity.getFilesDir()
+        local f = java.io.File(dir, "avatar_web.png")
+        if f.exists() and f.length() > 1000 then return f.getAbsolutePath() end
+        local conn = java.net.URL(url).openConnection()
+        conn.setConnectTimeout(8000)
+        conn.setReadTimeout(8000)
+        local input = conn.getInputStream()
+        local out = java.io.FileOutputStream(f)
+        local buf = bytearray(4096)
+        while true do
+            local n = input.read(buf)
+            if n <= 0 then break end
+            out.write(buf, 0, n)
+        end
+        out.close()
+        input.close()
+        conn.disconnect()
+        return f.getAbsolutePath()
+    end)
+    if ok and path then return path end
+    return nil
+end
+
+UPDATE_URL = "https://huangzu666.cc.cd"
+
+-- 打开本地网页文件（文件名放在 Lua 项目目录下，如 pl-key-page.html）
+-- 内嵌的 PL卡密 网页（打包后不依赖外部 pl-key-page.html）
+PL_KEY_PAGE_HTML = [=[<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PL卡密</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    background: #0a0a0c;
+    color: #fff;
+    font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    position: relative;
+    overflow: hidden;
+  }
+  .glow {
+    position: fixed;
+    width: 460px; height: 460px; border-radius: 50%;
+    background: radial-gradient(circle, rgba(60,120,255,.14), transparent 70%);
+    filter: blur(10px); pointer-events: none; z-index: 0;
+    animation: drift 12s ease-in-out infinite alternate;
+  }
+  .glow.b { width: 380px; height: 380px; background: radial-gradient(circle, rgba(255,90,60,.08), transparent 70%); bottom: -120px; right: -90px; animation-delay: -5s; }
+  .glow.a { top: -140px; left: -110px; }
+  @keyframes drift { from { transform: translate(0,0) scale(1); } to { transform: translate(26px,18px) scale(1.08); } }
+
+  .wrap { position: relative; z-index: 1; width: 100%; max-width: 520px; text-align: center; display: flex; flex-direction: column; align-items: center; }
+
+  h1 {
+    font-size: clamp(46px, 14vw, 84px);
+    font-weight: 800;
+    letter-spacing: 3px;
+    margin: 0 0 10px;
+    line-height: 1.1;
+    background: linear-gradient(180deg, #ffffff 30%, #c7d2e8 100%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    text-shadow: 0 0 42px rgba(90,150,255,.30);
+  }
+  .sub {
+    font-size: 13px;
+    color: #8a92a0;
+    letter-spacing: 3px;
+    margin: 0 0 46px;
+    font-family: "Courier New", Consolas, monospace;
+  }
+  .btns { width: 100%; display: flex; flex-direction: column; gap: 16px; }
+  .btn {
+    display: block; width: 100%;
+    padding: 17px 0;
+    border-radius: 14px;
+    font-size: 18px; font-weight: 600; letter-spacing: 2px;
+    text-decoration: none; text-align: center;
+    cursor: pointer;
+    transition: background .18s, border-color .18s, transform .12s;
+    border: 1.5px solid #3d3d44;
+    background: rgba(255,255,255,.02);
+    color: #fff;
+  }
+  .btn:active { transform: scale(.98); background: rgba(255,255,255,.08); }
+  .btn.primary {
+    border-color: #3b82f6;
+    background: linear-gradient(180deg, #2f6fff, #1e5ae0);
+    box-shadow: 0 8px 26px rgba(47,111,255,.32);
+  }
+  .btn.primary:active { background: linear-gradient(180deg, #2559d8, #1747bd); }
+  .btn.gold { border-color: #f4c95d; color: #f4c95d; background: rgba(244,201,93,.08); }
+
+  /* 管理员口令弹层 */
+  .mask {
+    position: fixed; inset: 0; background: rgba(0,0,0,.7);
+    display: none; align-items: center; justify-content: center; z-index: 10; padding: 24px;
+  }
+  .mask.show { display: flex; }
+  .panel {
+    width: 100%; max-width: 380px; background: #14161a; border: 1px solid #2a2e36;
+    border-radius: 16px; padding: 22px; text-align: left;
+  }
+  .panel h2 { margin: 0 0 14px; font-size: 17px; color: #fff; }
+  .panel input {
+    width: 100%; font-size: 16px; padding: 12px; border-radius: 10px;
+    border: 1px solid #333842; background: #0c0e11; color: #fff; outline: none;
+  }
+  .panel input:focus { border-color: #3b82f6; }
+  .panel .row { display: flex; gap: 10px; margin-top: 16px; }
+  .panel .row .btn { padding: 12px 0; font-size: 15px; }
+  .msg { font-size: 13px; color: #f87171; min-height: 18px; margin-top: 10px; }
+  .msg.ok { color: #4ade80; }
+  .credits { position: fixed; bottom: calc(16px + env(safe-area-inset-bottom)); font-size: 11px; color: #3a3f47; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+
+<div class="glow a"></div>
+<div class="glow b"></div>
+
+<div class="wrap">
+  <h1>PL卡密</h1>
+  <div class="sub">PL CLUB · 卡密验证</div>
+
+  <div class="btns">
+    <a class="btn primary" id="buy">购买卡密</a>
+    <div class="btn" id="admin">管理员模式</div>
+    <a class="btn gold" id="download" href="https://huangzu666.cc.cd">下载PL</a>
+  </div>
+</div>
+
+<div class="credits">PL CLUB</div>
+
+<!-- 管理员口令弹层 -->
+<div class="mask" id="mask">
+  <div class="panel">
+    <h2>管理员模式</h2>
+    <input id="secret" type="password" placeholder="请输入管理员口令" autocomplete="off">
+    <div class="row">
+      <div class="btn" id="cancel">取消</div>
+      <a class="btn primary" id="goAdmin">进入</a>
+    </div>
+    <div class="msg" id="maskMsg"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var KEY_SERVER = "https://uikei.cc.cd";   // 卡密服务端
+  var QQ_GROUP = "1109721467";             // QQ 群号
+
+  var buy = document.getElementById("buy");
+  var admin = document.getElementById("admin");
+  var mask = document.getElementById("mask");
+  var secret = document.getElementById("secret");
+  var cancel = document.getElementById("cancel");
+  var goAdmin = document.getElementById("goAdmin");
+  var maskMsg = document.getElementById("maskMsg");
+
+  // ---------- 购买卡密：打开 QQ 加群 ----------
+  buy.addEventListener("click", function () {
+    // 尝试直接唤起 QQ 加群；失败则给出群号让用户手动添加
+    var ok = false;
+    try {
+      var ua = navigator.userAgent || "";
+      if (/QQ\//i.test(ua)) {
+        window.location.href = "mqqopensdkapi://bizAgent/join_group?gc=" + QQ_GROUP;
+        ok = true;
+      } else {
+        window.location.href = "https://qm.qq.com/cgi-bin/qm/qr?k=" + QQ_GROUP;
+        ok = true;
+      }
+    } catch (e) { ok = false; }
+    // 不管跳没跳，都给个提示（有些浏览器会拦截自定义 scheme）
+    setTimeout(function () {
+      alert("加入 QQ 群 " + QQ_GROUP + " 购买卡密");
+    }, 400);
+  });
+
+  // ---------- 管理员模式 ----------
+  admin.addEventListener("click", function () {
+    maskMsg.textContent = "";
+    maskMsg.className = "msg";
+    secret.value = "";
+    mask.classList.add("show");
+  });
+  cancel.addEventListener("click", function () { mask.classList.remove("show"); });
+
+  goAdmin.addEventListener("click", function () {
+    var s = secret.value.trim();
+    if (!s) { maskMsg.textContent = "请输入管理员口令"; return; }
+    maskMsg.textContent = "验证中…";
+    maskMsg.className = "msg";
+    goAdmin.style.pointerEvents = "none";
+
+    fetch(KEY_SERVER + "/api/key/list?secret=" + encodeURIComponent(s))
+      .then(function (r) { return r.json(); })
+      .then(function (x) {
+        goAdmin.style.pointerEvents = "";
+        if (x && x.ok) {
+          maskMsg.textContent = "验证通过，正在进入…";
+          maskMsg.className = "msg ok";
+          // 口令正确：进入管理员控制台（同域，带上口令）
+          setTimeout(function () {
+            window.location.href = "/admin.html?secret=" + encodeURIComponent(s);
+          }, 500);
+        } else {
+          maskMsg.textContent = (x && x.error) || "口令不对";
+        }
+      })
+      .catch(function () {
+        goAdmin.style.pointerEvents = "";
+        maskMsg.textContent = "网络异常，请稍后再试";
+      });
+  });
+
+  // 点遮罩空白关闭
+  mask.addEventListener("click", function (e) {
+    if (e.target === mask) mask.classList.remove("show");
+  });
+})();
+</script>
+</body>
+</html>
+]=]
+
+-- 打开本地网页文件；文件不存在时，把内嵌网页写到私有目录再打开
+function openLocalHtml(file_name)
+    local path = nil
+    pcall(function()
+        local dir = activity.getLuaDir()
+        local f = File(dir, file_name)
+        if f ~= nil and f.exists() then path = f.getAbsolutePath() end
+    end)
+    if path == nil then
+        pcall(function()
+            local f = File(activity.getFilesDir(), file_name)
+            if f ~= nil and f.exists() then path = f.getAbsolutePath() end
+        end)
+    end
+    -- 兜底：把内嵌网页写到应用私有目录（打包后可用）
+    if path == nil and file_name == "pl-key-page.html" then
+        pcall(function()
+            local f = File(activity.getFilesDir(), "pl-key-page.html")
+            local out = java.io.FileOutputStream(f)
+            out.write(PL_KEY_PAGE_HTML:getBytes("UTF-8"))
+            out.close()
+            if f.exists() then path = f.getAbsolutePath() end
+        end)
+    end
+    if path == nil then
+        showToast("找不到网页文件：" .. file_name)
+        return
+    end
+    pcall(function()
+        local intent = Intent(Intent.ACTION_VIEW)
+        intent.setDataAndType(Uri.parse("file://" .. path), "text/html")
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        activity.startActivity(intent)
+    end)
+end
+function checkUpdate()
+    pcall(function()
+        local intent = Intent(Intent.ACTION_VIEW)
+        intent.setData(Uri.parse(UPDATE_URL))
+        activity.startActivity(intent)
+    end)
+end
+
 import "android.content.ComponentName"
 import "android.os.Handler"
 import "android.text.InputType"
 import "android.app.AlertDialog"
+import "android.app.Notification"
+import "android.app.NotificationChannel"
+import "android.app.NotificationManager"
+import "android.app.PendingIntent"
 import "android.graphics.drawable.Drawable"
 import "android.graphics.drawable.ColorDrawable"
 import "android.graphics.Paint"
@@ -38,6 +504,7 @@ import "android.graphics.PixelFormat"
 import "java.util.Random"
 import "android.media.MediaPlayer"
 import "android.content.Context"
+import "android.content.ClipData"
 import "android.media.AudioManager"
 import "java.io.File"
 import "java.io.FileInputStream"
@@ -123,6 +590,174 @@ current_user_name = sp.getString("username", "")
 current_game_id = sp.getString("game_id", "") 
 current_avatar_index = sp.getInt("avatar", 0)
 is_vip = sp.getBoolean("is_vip", false)
+
+-- VIP 有效期：vip_expire = 0 表示永久；否则为 "YYYY-MM-DD HH:MM:SS" 字符串
+vip_expire = sp.getString("vip_expire", "0")
+
+function isVipValid()
+    if not is_vip then return false end
+    if vip_expire == "" or vip_expire == "0" then return true end
+    local ey, em, ed, eh, emi, es =
+        string.match(vip_expire, "(%d%d%d%d)-(%d%d)-(%d%d) (%d%d):(%d%d):(%d%d)")
+    if not ey then return true end
+    local expire_ts = 0
+    pcall(function()
+        local cal = java.util.Calendar.getInstance()
+        cal.set(tonumber(ey), tonumber(em) - 1, tonumber(ed),
+            tonumber(eh), tonumber(emi), tonumber(es))
+        expire_ts = cal.getTimeInMillis()
+    end)
+    if expire_ts == 0 then return true end
+    local now_ts = Date().getTime()
+    return now_ts <= expire_ts
+end
+
+function isVipPermanent()
+    return vip_expire == "" or vip_expire == "0"
+end
+
+function vipExpireText()
+    if not is_vip then return "" end
+    if isVipPermanent() then return T("永久有效") end
+    return T("有效期至") .. " " .. tostring(vip_expire)
+end
+
+-- 计算 N 天后的 VIP 到期时间字符串
+function vipExpireAfterDays(days)
+    local out = "0"
+    pcall(function()
+        local cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, days)
+        local f = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+        out = f.format(cal.getTime())
+    end)
+    return out
+end
+
+-- 反馈/卡密里用到的“天”单位与“条”
+_nav_i18n = _nav_i18n or {}
+_nav_i18n.en = _nav_i18n.en or {}
+_nav_i18n.ja = _nav_i18n.ja or {}
+
+-- 卡密联网验证新增文案
+_nav_i18n.en["正在验证…"] = "Verifying..."
+_nav_i18n.en["请输入卡密"] = "Please enter key"
+_nav_i18n.ja["正在验证…"] = "確認中…"
+_nav_i18n.ja["请输入卡密"] = "キーを入力してください"
+_nav_i18n.en["卡密已被使用"] = "Key already used"
+_nav_i18n.ja["卡密已被使用"] = "キーは使用済みです"
+_nav_i18n.en["卡密无效"] = "Invalid key"
+_nav_i18n.ja["卡密無効"] = "無効なキーです"
+_nav_i18n.en[" 天"] = " days"
+_nav_i18n.en["条"] = ""
+_nav_i18n.ja[" 天"] = "日"
+_nav_i18n.ja["条"] = "件"
+_nav_i18n.en["30 天体验"] = "30-day trial"
+_nav_i18n.en["写下反馈"] = "Write feedback"
+_nav_i18n.en["请把您的建议或遇到的问题告诉我们"] = "Tell us your suggestions or issues"
+_nav_i18n.en["没有符合条件的订单"] = "No orders match the filter"
+_nav_i18n.ja["30 天体验"] = "30日体験"
+_nav_i18n.ja["写下反馈"] = "フィードバックを書く"
+_nav_i18n.ja["请把您的建议或遇到的问题告诉我们"] = "ご意見や問題をお聞かせください"
+_nav_i18n.ja["没有符合条件的订单"] = "条件に合う注文はありません"
+_nav_i18n.en["未填写"] = "Not filled"
+_nav_i18n.en["修改联系方式"] = "Edit contact"
+_nav_i18n.ja["未填写"] = "未入力"
+_nav_i18n.ja["修改联系方式"] = "連絡先を編集"
+
+-- 卡密使用记录：时间|卡密|天数
+function parseKeyRecords(raw)
+    local list = {}
+    for rec in string.gmatch(raw or "", "([^;]+)") do
+        local time, key, days = string.match(rec, "([^|]+)|([^|]+)|([^|]+)")
+        if time then
+            list[#list + 1] = { time = time, key = key or "", days = tonumber(days) or 0 }
+        end
+    end
+    return list
+end
+
+function addKeyRecord(key, days)
+    local list = parseKeyRecords(sp.getString("key_records", ""))
+    list[#list + 1] = { time = getCurrentTime(), key = key, days = days or 0 }
+    local parts = {}
+    for i = 1, #list do
+        parts[#parts + 1] = sanitizeRecordField(list[i].time) .. "|"
+            .. sanitizeRecordField(list[i].key) .. "|" .. tostring(list[i].days)
+    end
+    sp.edit().putString("key_records", table.concat(parts, ";") .. ";").commit()
+end
+
+-- 卡密记录弹窗
+function showKeyRecordsDialog()
+    local list = parseKeyRecords(sp.getString("key_records", ""))
+    local dialog = AlertDialog.Builder(activity).create()
+    local panel = LinearLayout(activity)
+    panel.setOrientation(LinearLayout.VERTICAL)
+    panel.setBackgroundDrawable(roundedBg(color_card, 22, color_gold, 1))
+    panel.setPadding(dp(22), dp(20), dp(22), dp(16))
+
+    local title = TextView(activity)
+    title.setText(T("我的卡密"))
+    title.setTextColor(Color.parseColor(color_vip))
+    title.setTextSize(18)
+    title.setTypeface(nil, Typeface.BOLD)
+    panel.addView(title)
+
+    local body = TextView(activity)
+    if #list == 0 then
+        body.setText(T("暂无卡密记录"))
+    else
+        local lines = {}
+        for i = #list, 1, -1 do
+            local d = list[i].days
+            lines[#lines + 1] = list[i].time .. "  " .. list[i].key .. "  "
+                .. (d > 0 and (d .. T(" 天")) or T("永久"))
+        end
+        body.setText(table.concat(lines, "\n"))
+    end
+    body.setTextColor(Color.parseColor(color_text_main))
+    body.setTextSize(12)
+    body.setLineSpacing(dp(4), 1.2)
+    body.setPadding(0, dp(12), 0, 0)
+    panel.addView(body)
+
+    local close = TextView(activity)
+    close.setText(T("关闭"))
+    close.setTextColor(Color.parseColor(color_text_main))
+    close.setTextSize(14)
+    close.setGravity(Gravity.CENTER)
+    close.setBackgroundDrawable(roundedBg(color_card_inner, 22, color_border_soft, 1))
+    local lp_close = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(44))
+    lp_close.setMargins(0, dp(16), 0, 0)
+    panel.addView(close, lp_close)
+    close.onClick = function() dialog.dismiss() end
+
+    dialog.setView(panel)
+    pcall(function()
+        local w = dialog.getWindow()
+        w.setBackgroundDrawable(ColorDrawable(0))
+        local lp = w.getAttributes()
+        lp.width = math.floor(activity.getResources().getDisplayMetrics().widthPixels * 0.88)
+        w.setAttributes(lp)
+    end)
+    dialog.show()
+    pcall(function() dialog.getWindow().setBackgroundDrawable(ColorDrawable(0)) end)
+end
+
+-- 设置 VIP（days 为 nil/0 表示永久）
+function setVip(days)
+    days = tonumber(days) or 0
+    is_vip = true
+    if days > 0 then
+        vip_expire = vipExpireAfterDays(days)
+    else
+        vip_expire = "0"
+    end
+    sp.edit().putBoolean("is_vip", true).putString("vip_expire", vip_expire).commit()
+end
+
 snowEnabled = sp.getBoolean("snow_enabled", true)
 
 price_peiw, price_dailian, price_zhidao, price_guzhi = nil
@@ -537,6 +1172,129 @@ local _nav_i18n = {
         ["继续"] = "続ける",
     },
 }
+-- 界面优化新增的文案（统一在末尾补一份，避免改动原有语言包结构）
+_nav_i18n = _nav_i18n or {}
+_nav_i18n.en = _nav_i18n.en or {}
+_nav_i18n.ja = _nav_i18n.ja or {}
+_nav_i18n.en["VIP 会员"] = "VIP Member"
+_nav_i18n.en["普通会员"] = "Member"
+_nav_i18n.en["欢迎回来"] = "Welcome back"
+_nav_i18n.en["会员中心"] = "VIP Center"
+_nav_i18n.en["专属权益已全部解锁"] = "All VIP perks unlocked"
+_nav_i18n.en["激活后解锁全部专属特权"] = "Activate to unlock all VIP perks"
+_nav_i18n.en["已激活"] = "Activated"
+_nav_i18n.en["未解锁"] = "Locked"
+_nav_i18n.en["如何获取 VIP？"] = "How to get VIP?"
+_nav_i18n.en["联系俱乐部客服领取卡密，激活后即可解锁全部专属权益。"] = "Contact the club support for a key. Activate it to unlock all VIP perks."
+_nav_i18n.en["点击循环切换俱乐部头像"] = "Tap to cycle club avatar"
+_nav_i18n.en["当前："] = "Current: "
+_nav_i18n.en["未设置"] = "Not set"
+_nav_i18n.en["中文 / English / 日本語"] = "Chinese / English / Japanese"
+_nav_i18n.en["点击关闭"] = "Tap to turn off"
+_nav_i18n.en["点击开启"] = "Tap to turn on"
+_nav_i18n.en["检查图片加载路径"] = "Check image loading paths"
+_nav_i18n.en["仅管理员可用"] = "Admins only"
+_nav_i18n.en["如有问题，可在「客服」中联系管理员处理。"] = "If you have any issue, contact support in the Support tab."
+_nav_i18n.ja["VIP 会员"] = "VIP会員"
+_nav_i18n.ja["普通会员"] = "一般会員"
+_nav_i18n.ja["欢迎回来"] = "おかえりなさい"
+_nav_i18n.ja["会员中心"] = "VIPセンター"
+_nav_i18n.ja["专属权益已全部解锁"] = "特典はすべて解放済み"
+_nav_i18n.ja["激活后解锁全部专属特权"] = "有効化すると全特典が解放されます"
+_nav_i18n.ja["已激活"] = "有効"
+_nav_i18n.ja["未解锁"] = "ロック中"
+_nav_i18n.ja["如何获取 VIP？"] = "VIPの入手方法は？"
+_nav_i18n.ja["联系俱乐部客服领取卡密，激活后即可解锁全部专属权益。"] = "サポートに連絡してキーを受け取り、有効化で全特典を解放します。"
+_nav_i18n.ja["点击循环切换俱乐部头像"] = "タップでクラブアイコン切替"
+_nav_i18n.ja["当前："] = "現在："
+_nav_i18n.ja["未设置"] = "未設定"
+_nav_i18n.ja["中文 / English / 日本語"] = "中国語 / 英語 / 日本語"
+_nav_i18n.ja["点击关闭"] = "タップでオフ"
+_nav_i18n.ja["点击开启"] = "タップでオン"
+_nav_i18n.ja["检查图片加载路径"] = "画像パスを確認"
+_nav_i18n.ja["仅管理员可用"] = "管理者専用"
+_nav_i18n.ja["如有问题，可在「客服」中联系管理员处理。"] = "問題がある場合は「サポート」から管理者に連絡してください。"
+
+-- 中优先级功能新增文案
+_nav_i18n.en["永久有效"] = "Never expires"
+_nav_i18n.en["有效期至"] = "Valid until"
+_nav_i18n.en["VIP 已激活"] = "VIP activated"
+_nav_i18n.en["订单已提交，等待客服确认"] = "Order submitted. Waiting for confirmation."
+_nav_i18n.en["订单详情"] = "Order details"
+_nav_i18n.en["订单状态更新"] = "Order status updated"
+_nav_i18n.en["订单"] = "Order"
+_nav_i18n.en["可联系客服"] = "Contact support"
+_nav_i18n.en["客服"] = "Support"
+_nav_i18n.en["联系方式"] = "Contact"
+_nav_i18n.en["复制"] = "Copy"
+_nav_i18n.en["已复制"] = "Copied"
+_nav_i18n.en["去联系客服"] = "Contact support"
+_nav_i18n.en["开通 VIP"] = "VIP Plans"
+_nav_i18n.en["选择 VIP 方案"] = "Choose a VIP plan"
+_nav_i18n.en["续费"] = "Renew"
+_nav_i18n.en["我的卡密"] = "My keys"
+_nav_i18n.en["暂无卡密记录"] = "No keys yet"
+_nav_i18n.en["卡密记录"] = "Key history"
+_nav_i18n.en["已使用"] = "Used"
+_nav_i18n.en["兑换"] = "Redeem"
+_nav_i18n.en["永久"] = "Lifetime"
+_nav_i18n.en["30 天"] = "30 days"
+_nav_i18n.en["订单号"] = "Order ID"
+_nav_i18n.en["提交"] = "Submit"
+_nav_i18n.en["意见反馈"] = "Feedback"
+_nav_i18n.en["反馈内容"] = "Your feedback"
+_nav_i18n.en["请输入反馈内容"] = "Please enter your feedback"
+_nav_i18n.en["感谢反馈！"] = "Thank you for your feedback!"
+_nav_i18n.en["反馈记录"] = "Feedback history"
+_nav_i18n.en["暂无反馈记录"] = "No feedback yet"
+_nav_i18n.en["反馈已提交"] = "Feedback submitted"
+_nav_i18n.en["联系方式（可选）"] = "Contact (optional)"
+_nav_i18n.en["会员方案"] = "Membership plans"
+_nav_i18n.en["立即开通"] = "Activate"
+_nav_i18n.en["已激活"] = "Activated"
+_nav_i18n.en["订单时间轴"] = "Order timeline"
+_nav_i18n.en["时间轴"] = "Timeline"
+_nav_i18n.en["当前状态"] = "Current status"
+_nav_i18n.en["开始"] = "Start"
+_nav_i18n.en["全部"] = "All"
+_nav_i18n.en["筛选"] = "Filter"
+_nav_i18n.ja["永久有效"] = "無期限"
+_nav_i18n.ja["有效期至"] = "有効期限"
+_nav_i18n.ja["VIP 已激活"] = "VIPを有効化しました"
+_nav_i18n.ja["订单状态更新"] = "注文ステータス更新"
+_nav_i18n.ja["订单详情"] = "注文詳細"
+_nav_i18n.ja["复制"] = "コピー"
+_nav_i18n.ja["已复制"] = "コピーしました"
+_nav_i18n.ja["去联系客服"] = "サポートへ"
+_nav_i18n.ja["开通 VIP"] = "VIPプラン"
+_nav_i18n.ja["选择 VIP 方案"] = "VIPプランを選択"
+_nav_i18n.ja["续费"] = "更新"
+_nav_i18n.ja["我的卡密"] = "マイキー"
+_nav_i18n.ja["暂无卡密记录"] = "キー履歴はありません"
+_nav_i18n.ja["卡密记录"] = "キー履歴"
+_nav_i18n.ja["已使用"] = "使用済み"
+_nav_i18n.ja["兑换"] = "引き換え"
+_nav_i18n.ja["永久"] = "永久的"
+_nav_i18n.ja["30 天"] = "30日"
+_nav_i18n.ja["订单号"] = "注文番号"
+_nav_i18n.ja["提交"] = "送信"
+_nav_i18n.ja["意见反馈"] = "フィードバック"
+_nav_i18n.ja["反馈内容"] = "フィードバック内容"
+_nav_i18n.ja["请输入反馈内容"] = "フィードバックを入力してください"
+_nav_i18n.ja["感谢反馈！"] = "フィードバックありがとうございます！"
+_nav_i18n.ja["反馈记录"] = "フィードバック履歴"
+_nav_i18n.ja["暂无反馈记录"] = "履歴はありません"
+_nav_i18n.ja["反馈已提交"] = "送信しました"
+_nav_i18n.ja["联系方式（可选）"] = "連絡先（任意）"
+_nav_i18n.ja["会员方案"] = "会員プラン"
+_nav_i18n.ja["立即开通"] = "今すぐ有効化"
+_nav_i18n.ja["已激活"] = "有効"
+_nav_i18n.ja["订单时间轴"] = "注文タイムライン"
+_nav_i18n.ja["时间轴"] = "タイムライン"
+_nav_i18n.ja["当前状态"] = "現在のステータス"
+_nav_i18n.ja["开始"] = "開始"
+_nav_i18n.ja["全部"] = "すべて"
+_nav_i18n.ja["筛选"] = "絞り込み"
 for code, pack in pairs(_nav_i18n) do
     if L[code] == nil then L[code] = {} end
     for k, v in pairs(pack) do L[code][k] = v end
@@ -611,13 +1369,257 @@ function orderStatusText(status)
     return T(tostring(status or ""))
 end
 
--- 新记录：时间|用户|游戏ID|联系方式|项目|金额|状态
+-- ==========================================
+-- 意见反馈（本地保存）
+-- ==========================================
+function parseFeedbackRecords(raw)
+    local list = {}
+    for rec in string.gmatch(raw or "", "([^;]+)") do
+        local time, content = string.match(rec, "([^|]+)|(.+)")
+        if time and content then
+            list[#list + 1] = { time = time, content = content }
+        end
+    end
+    return list
+end
+
+function saveFeedbackRecord(content)
+    local list = parseFeedbackRecords(sp.getString("feedback_records", ""))
+    list[#list + 1] = { time = getCurrentTime(), content = content }
+    local parts = {}
+    for i = 1, #list do
+        parts[#parts + 1] = sanitizeRecordField(list[i].time) .. "|" .. sanitizeRecordField(list[i].content)
+    end
+    sp.edit().putString("feedback_records", table.concat(parts, ";") .. ";").commit()
+    return list
+end
+
+-- 意见反馈弹窗
+function showFeedbackDialog(records)
+    local dialog = AlertDialog.Builder(activity).create()
+    local panel = LinearLayout(activity)
+    panel.setOrientation(LinearLayout.VERTICAL)
+    panel.setBackgroundDrawable(roundedBg(color_card, 22, color_gold, 1))
+    panel.setPadding(dp(22), dp(20), dp(22), dp(16))
+
+    local title = TextView(activity)
+    title.setText(T("意见反馈"))
+    title.setTextColor(Color.parseColor(color_vip))
+    title.setTextSize(18)
+    title.setTypeface(nil, Typeface.BOLD)
+    panel.addView(title)
+
+    local input = EditText(activity)
+    styleInput(input)
+    input.setHint(T("请输入反馈内容"))
+    input.setMinLines(3)
+    input.setGravity(Gravity.TOP | Gravity.LEFT)
+    local lp_in = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(96))
+    lp_in.setMargins(0, dp(14), 0, 0)
+    panel.addView(input, lp_in)
+
+    local row = LinearLayout(activity)
+    row.setOrientation(LinearLayout.HORIZONTAL)
+    row.setPadding(0, dp(16), 0, 0)
+    panel.addView(row, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    local cancel = TextView(activity)
+    cancel.setText(T("取消"))
+    cancel.setTextColor(Color.parseColor(color_text_sub))
+    cancel.setTextSize(14)
+    cancel.setGravity(Gravity.CENTER)
+    cancel.setBackgroundDrawable(roundedBg(color_card_inner, 22, color_border_soft, 1))
+    local lp_c = LinearLayout.LayoutParams(0, dp(46), 1)
+    lp_c.setMargins(0, 0, dp(10), 0)
+    row.addView(cancel, lp_c)
+
+    local ok_btn = TextView(activity)
+    ok_btn.setText(T("提交"))
+    ok_btn.setTextColor(Color.parseColor(color_bg))
+    ok_btn.setTextSize(14)
+    ok_btn.setTypeface(nil, Typeface.BOLD)
+    ok_btn.setGravity(Gravity.CENTER)
+    ok_btn.setBackgroundDrawable(roundedBg(color_vip, 22))
+    row.addView(ok_btn, LinearLayout.LayoutParams(0, dp(46), 1))
+
+    cancel.onClick = function() dialog.dismiss() end
+    ok_btn.onClick = function()
+        local content = input.getText().toString()
+        if content:match("^%s*$") then
+            showToast(T("请输入反馈内容"))
+            return
+        end
+        saveFeedbackRecord(content)
+        dialog.dismiss()
+        showToast(T("感谢反馈！"))
+        loadMainUI("support")
+    end
+
+    dialog.setView(panel)
+    pcall(function()
+        local w = dialog.getWindow()
+        w.setBackgroundDrawable(ColorDrawable(0))
+        local lp = w.getAttributes()
+        lp.width = math.floor(activity.getResources().getDisplayMetrics().widthPixels * 0.88)
+        w.setAttributes(lp)
+    end)
+    dialog.show()
+    pcall(function() dialog.getWindow().setBackgroundDrawable(ColorDrawable(0)) end)
+end
+
+-- 订单详情弹窗（带状态时间轴）
+function showOrderDetailDialog(order)
+    local dialog = AlertDialog.Builder(activity).create()
+    local panel = LinearLayout(activity)
+    panel.setOrientation(LinearLayout.VERTICAL)
+    panel.setBackgroundDrawable(roundedBg(color_card, 22, color_gold, 1))
+    panel.setPadding(dp(22), dp(20), dp(22), dp(16))
+
+    local title = TextView(activity)
+    title.setText(T("订单详情"))
+    title.setTextColor(Color.parseColor(color_vip))
+    title.setTextSize(18)
+    title.setTypeface(nil, Typeface.BOLD)
+    panel.addView(title)
+
+    local item_tv = TextView(activity)
+    item_tv.setText(order.item)
+    item_tv.setTextColor(Color.parseColor(color_text_main))
+    item_tv.setTextSize(15)
+    item_tv.setTypeface(nil, Typeface.BOLD)
+    item_tv.setPadding(0, dp(10), 0, dp(4))
+    panel.addView(item_tv)
+
+    local info = TextView(activity)
+    info.setText(T("订单号") .. " " .. (order.order_id ~= "" and order.order_id or "—")
+        .. "\n" .. T("【时间】") .. order.time
+        .. "\n" .. T("【项目】") .. order.item
+        .. "\n" .. T("【金额】") .. order.price
+        .. "\n" .. T("【状态】") .. orderStatusText(order.status))
+    info.setTextColor(Color.parseColor(color_text_sub))
+    info.setTextSize(11)
+    info.setLineSpacing(dp(3), 1.15)
+    panel.addView(info)
+
+    -- 时间轴：提交 → 当前状态
+    local tl_title = TextView(activity)
+    tl_title.setText(T("订单时间轴"))
+    tl_title.setTextColor(Color.parseColor(color_gold_soft))
+    tl_title.setTextSize(12)
+    tl_title.setTypeface(nil, Typeface.BOLD)
+    tl_title.setPadding(0, dp(14), 0, dp(8))
+    panel.addView(tl_title)
+
+    local timeline = buildOrderTimeline(order)
+    panel.addView(timeline)
+
+    local close = TextView(activity)
+    close.setText(T("关闭"))
+    close.setTextColor(Color.parseColor(color_text_main))
+    close.setTextSize(14)
+    close.setGravity(Gravity.CENTER)
+    close.setBackgroundDrawable(roundedBg(color_card_inner, 22, color_border_soft, 1))
+    local lp_close = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(44))
+    lp_close.setMargins(0, dp(14), 0, 0)
+    panel.addView(close, lp_close)
+    close.onClick = function() dialog.dismiss() end
+
+    dialog.setView(panel)
+    pcall(function()
+        local w = dialog.getWindow()
+        w.setBackgroundDrawable(ColorDrawable(0))
+        local lp = w.getAttributes()
+        lp.width = math.floor(activity.getResources().getDisplayMetrics().widthPixels * 0.88)
+        w.setAttributes(lp)
+    end)
+    dialog.show()
+    pcall(function() dialog.getWindow().setBackgroundDrawable(ColorDrawable(0)) end)
+end
+
+-- 订单状态时间轴视图：已到达的节点高亮，未到达的置灰
+function buildOrderTimeline(order)
+    local box = LinearLayout(activity)
+    box.setOrientation(LinearLayout.VERTICAL)
+
+    local current = normalizeOrderStatus(order.status)
+    local reached = {}
+    local status_flow = { "pending", "confirmed", "processing", "done" }
+    local cancelled = (current == "cancelled")
+    if cancelled then
+        reached["pending"] = true
+        reached["cancelled"] = true
+    else
+        for _, s in ipairs(status_flow) do
+            reached[s] = true
+            if s == current then break end
+        end
+    end
+
+    local nodes = {}
+    for i, opt in ipairs(ORDER_STATUS_OPTIONS) do
+        if opt.id ~= "cancelled" or cancelled then
+            nodes[#nodes + 1] = opt
+        end
+    end
+    if cancelled then
+        nodes = {}
+        for _, opt in ipairs(ORDER_STATUS_OPTIONS) do
+            if opt.id == "pending" or opt.id == "cancelled" then
+                nodes[#nodes + 1] = opt
+            end
+        end
+    end
+
+    for i, opt in ipairs(nodes) do
+        local active = reached[opt.id] == true or opt.id == current
+        local row = LinearLayout(activity)
+        row.setOrientation(LinearLayout.HORIZONTAL)
+        row.setGravity(Gravity.CENTER_VERTICAL)
+
+        local dot = TextView(activity)
+        dot.setText(active and "●" or "○")
+        dot.setTextColor(Color.parseColor(active and color_accent or color_border_soft))
+        dot.setTextSize(11)
+        dot.setGravity(Gravity.CENTER)
+        row.addView(dot, LinearLayout.LayoutParams(dp(18), dp(18)))
+
+        local label = TextView(activity)
+        label.setText(T(opt.label))
+        label.setTextColor(Color.parseColor(active and color_text_main or color_text_sub))
+        label.setTextSize(12)
+        label.setTypeface(nil, active and Typeface.BOLD or nil)
+        label.setPadding(dp(8), 0, 0, 0)
+        row.addView(label, LinearLayout.LayoutParams(0, -2, 1))
+
+        local ttv = TextView(activity)
+        local tstr = ""
+        if opt.id == "pending" then
+            tstr = order.time or ""
+        elseif opt.id == current then
+            tstr = order.status_time or ""
+        end
+        ttv.setText(tstr ~= "" and tstr or " ")
+        ttv.setTextColor(Color.parseColor(color_text_sub))
+        ttv.setTextSize(9)
+        row.addView(ttv)
+
+        local lp_row = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(26))
+        box.addView(row, lp_row)
+    end
+    return box
+end
+
+-- 新记录：时间|用户|游戏ID|联系方式|项目|金额|状态|状态时间|订单号
 -- 兼容旧记录：时间|用户|项目|金额 或 时间|用户|项目|金额|状态
 function parseOrderRecords(raw)
     local list = {}
     for record in string.gmatch(raw or "", "([^;]+)") do
-        local time, user, game_id, contact, item, price, status =
-            string.match(record, "([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)")
+        local time, user, game_id, contact, item, price, status, status_time, oid =
+            string.match(record, "([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]*)|([^|]*)")
         if not time then
             local t, u, i, p, s = string.match(record, "([^|]+)|([^|]+)|([^|]+)|([^|]+)|([^|]+)")
             if t then
@@ -635,6 +1637,8 @@ function parseOrderRecords(raw)
                 item = item or "",
                 price = price or "",
                 status = status or "pending",
+                status_time = status_time or "",
+                order_id = oid or "",
             }
         end
     end
@@ -649,6 +1653,90 @@ function encodeOrderRecord(order)
         .. "|" .. sanitizeRecordField(order.item)
         .. "|" .. sanitizeRecordField(order.price)
         .. "|" .. sanitizeRecordField(normalizeOrderStatus(order.status))
+        .. "|" .. sanitizeRecordField(order.status_time or "")
+        .. "|" .. sanitizeRecordField(order.order_id or "")
+end
+
+-- ==========================================
+-- 本地通知（订单状态变化提醒）
+-- ==========================================
+function ensureNotificationPermission()
+    pcall(function()
+        if Build.VERSION.SDK_INT >= 33 then
+            if activity.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                ~= 0 then
+                activity.requestPermissions({ "android.permission.POST_NOTIFICATIONS" }, 10)
+            end
+        end
+    end)
+end
+
+-- 发送一条本地通知（失败时静默回退为 Toast）
+function sendLocalNotification(title, text)
+    local ok = pcall(function()
+        local builder = Notification.Builder(activity,
+            activity.getApplicationContext())
+        pcall(function() builder.setChannelId("pl_orders") end)
+        builder.setContentTitle(title)
+        builder.setContentText(text)
+        pcall(function() builder.setSmallIcon(android.R.drawable.ic_dialog_info) end)
+        pcall(function() builder.setAutoCancel(true) end)
+        local intent = Intent(activity, activity.getClass())
+        pcall(function() intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP) end)
+        pcall(function()
+            local pi = PendingIntent.getActivity(activity, 0, intent, 0)
+            builder.setContentIntent(pi)
+        end)
+        local nm = activity.getSystemService(Context.NOTIFICATION_SERVICE)
+        pcall(function()
+            if Build.VERSION.SDK_INT >= 26 then
+                local ch = NotificationChannel("pl_orders", "订单提醒",
+                    NotificationManager.IMPORTANCE_DEFAULT)
+                nm.createNotificationChannel(ch)
+            end
+        end)
+        nm.notify(1001, builder.build())
+    end)
+    if not ok then
+        pcall(function() showToast(title .. "：" .. text) end)
+    end
+end
+
+-- 订单变化时提醒用户（同一状态变化只提醒一次）
+function notifyOrderUpdate(order)
+    if order == nil then return end
+    if not hasOrderUpdate(order) then return end
+    sendLocalNotification(T("订单状态更新"),
+        T("订单") .. " " .. (order.item or "") .. " · " .. orderStatusText(order.status))
+    markOrderSeen(order)
+end
+
+-- 生成订单号：PL + 时间数字 + 3 位随机数
+function makeOrderId()
+    local d = Date()
+    local f = SimpleDateFormat("yyMMddHHmmss", Locale.getDefault())
+    return "PL" .. tostring(f.format(d)) .. string.format("%03d", Random().nextInt(1000))
+end
+
+-- 订单是否产生新变化（与上次看到的状态/时间对比，按订单号分别记录）
+local function orderSeenKey(order)
+    local id = order.order_id or ""
+    if id == "" then id = order.time or "" end
+    return id .. "#" .. normalizeOrderStatus(order.status) .. "#" .. (order.status_time or "")
+end
+
+function hasOrderUpdate(order)
+    local id = order.order_id or order.time or ""
+    if id == "" then return false end
+    local seen = sp.getString("seen_order_" .. id, "")
+    return seen ~= orderSeenKey(order)
+end
+
+-- 标记订单已读，之后不再提醒
+function markOrderSeen(order)
+    local id = order.order_id or order.time or ""
+    if id == "" then return end
+    sp.edit().putString("seen_order_" .. id, orderSeenKey(order)).commit()
 end
 
 function saveOrderRecords(list)
@@ -742,7 +1830,9 @@ function showOrderRecordsDialog()
                     end
                     btn_status.onClick = function()
                         current_order.status = status_id
+                        current_order.status_time = getCurrentTime()
                         saveOrderRecords(orders)
+                        notifyOrderUpdate(current_order)
                         record_text.setText(formatOrderRecord(current_order))
                         btn_state.setText(T("修改状态") .. "：" .. orderStatusText(current_order.status))
                         status_dialog.dismiss()
@@ -1277,10 +2367,11 @@ function styleInput(edit)
     return edit
 end
 
+-- 新春横幅：半透明玻璃底 + 金色细边 + 左右金色小点，比纯色红条更轻
 function newYearBanner(text)
     local tv = TextView(activity)
-    tv.setText(text or "2026 · 新春快乐 · 马到成功")
-    tv.setTextColor(Color.parseColor(color_gold))
+    tv.setText(text or "2027 · 新春快乐 · 马到成功")
+    tv.setTextColor(Color.parseColor(color_gold_soft))
     tv.setTextSize(11)
     tv.setTypeface(nil, Typeface.BOLD)
     tv.setGravity(Gravity.CENTER)
@@ -1288,9 +2379,9 @@ function newYearBanner(text)
     local g = GradientDrawable()
     g.setShape(GradientDrawable.RECTANGLE)
     g.setOrientation(GradientDrawable.Orientation.LEFT_RIGHT)
-    g.setColors({ Color.parseColor("#D62828"), Color.parseColor("#7A0C14") })
+    g.setColors({ Color.parseColor("#33D62828"), Color.parseColor("#1A2B060A") })
     g.setCornerRadius(dp(18))
-    g.setStroke(dp(1), Color.parseColor(color_gold))
+    g.setStroke(dp(1), Color.parseColor("#99F4C95D"))
     tv.setBackgroundDrawable(g)
     return tv
 end
@@ -1320,26 +2411,96 @@ function currentSplashName()
     return styleText(SPLASH_STYLES[1].name)
 end
 
+-- VIP 激活弹窗：统一用深色圆角面板（与 App 红金风格一致，不再弹默认白色系统对话框）
 function promptVipActivation(on_success)
+    local dialog = AlertDialog.Builder(activity).create()
+    local panel = LinearLayout(activity)
+    panel.setOrientation(LinearLayout.VERTICAL)
+    panel.setBackgroundDrawable(roundedBg(color_card, 22, color_gold, 1))
+    panel.setPadding(dp(22), dp(20), dp(22), dp(14))
+
+    local title = TextView(activity)
+    title.setText(T("VIP 激活"))
+    title.setTextColor(Color.parseColor(color_vip))
+    title.setTextSize(19)
+    title.setTypeface(nil, Typeface.BOLD)
+    panel.addView(title)
+
+    local desc = TextView(activity)
+    desc.setText(T("请输入卡密 (如: HGSM)"))
+    desc.setTextColor(Color.parseColor(color_text_sub))
+    desc.setTextSize(12)
+    desc.setPadding(0, dp(12), 0, dp(10))
+    panel.addView(desc)
+
     local input = EditText(activity)
+    styleInput(input)
     input.setHint(T("请输入卡密 (如: HGSM)"))
-    AlertDialog.Builder(activity)
-        .setTitle(T("VIP 激活")).setView(input)
-        .setPositiveButton(T("激活"), {
-            onClick = function()
-                local key = input.getText().toString()
-                if key == "HGSM" or key == "PLNB" then
-                    is_vip = true
-                    sp.edit().putBoolean("is_vip", true).commit()
-                    showToast(T("VIP 激活成功！"))
-                    if on_success ~= nil then on_success() end
-                else
-                    showToast(T("卡密无效！"))
-                end
+    input.setSingleLine(true)
+    input.setLetterSpacing(0.08)
+    panel.addView(input, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+
+    local row = LinearLayout(activity)
+    row.setOrientation(LinearLayout.HORIZONTAL)
+    row.setPadding(0, dp(18), 0, 0)
+    panel.addView(row, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+    local cancel = TextView(activity)
+    cancel.setText(T("取消"))
+    cancel.setTextColor(Color.parseColor(color_text_sub))
+    cancel.setTextSize(14)
+    cancel.setGravity(Gravity.CENTER)
+    cancel.setBackgroundDrawable(roundedBg(color_card_inner, 22, color_border_soft, 1))
+    local lp_c = LinearLayout.LayoutParams(0, dp(46), 1)
+    lp_c.setMargins(0, 0, dp(10), 0)
+    row.addView(cancel, lp_c)
+
+    local ok_btn = TextView(activity)
+    ok_btn.setText(T("激活"))
+    ok_btn.setTextColor(Color.parseColor(color_bg))
+    ok_btn.setTextSize(14)
+    ok_btn.setTypeface(nil, Typeface.BOLD)
+    ok_btn.setGravity(Gravity.CENTER)
+    ok_btn.setBackgroundDrawable(roundedBg(color_vip, 22))
+    row.addView(ok_btn, LinearLayout.LayoutParams(0, dp(46), 1))
+
+    cancel.onClick = function() dialog.dismiss() end
+    ok_btn.onClick = function()
+        local key = input.getText().toString()
+        if key == nil or key == "" then
+            showToast(T("请输入卡密"))
+            return
+        end
+        showToast(T("正在验证…"))
+        verifyKeyOnline(key, function(ok, days)
+            if ok then
+                setVip(days or 0)
+                addKeyRecord(key, days or 0)
+                dialog.dismiss()
+                showToast(T("VIP 激活成功！"))
+                if on_success ~= nil then on_success() end
+            else
+                showToast(T("卡密无效！"))
             end
-        })
-        .setNegativeButton(T("取消"), nil)
-        .show()
+        end)
+    end
+
+    dialog.setView(panel)
+    pcall(function()
+        local w = dialog.getWindow()
+        w.setBackgroundDrawable(ColorDrawable(0))
+        local lp = w.getAttributes()
+        lp.width = math.floor(activity.getResources().getDisplayMetrics().widthPixels * 0.86)
+        w.setAttributes(lp)
+    end)
+    dialog.show()
+    pcall(function()
+        -- show() 后 AppCompat 可能重设为圆角白底，再清一次保证面板自己的圆角生效
+        local w = dialog.getWindow()
+        w.setBackgroundDrawable(ColorDrawable(0))
+    end)
 end
 
 -- ==========================================
@@ -1531,7 +2692,7 @@ end
 -- 开屏动画选择器（VIP 提升按钮）
 -- ==========================================
 function showSplashPicker()
-    if not is_vip then
+    if not isVipValid() then
         AlertDialog.Builder(activity)
             .setTitle(T("VIP 专属开屏动画"))
             .setMessage(T("开通 VIP 解锁 5 款酷炫开屏动画"))
@@ -2128,6 +3289,10 @@ trollRunnable = nil
 
 function createVipTrollEffect()
     if floatView ~= nil then return end
+    if not isVipValid() then
+        showToast(T("开通 VIP 解锁 5 款酷炫开屏动画"))
+        return
+    end
     pcall(stopIntroMusic)
     
     if Build.VERSION.SDK_INT >= 23 and not Settings.canDrawOverlays(activity) then
@@ -2415,19 +3580,23 @@ function showPayDialog(title_text, price_text)
                     if order_saved then return end
                     order_saved = true
                     -- 只有用户确认后才记录，状态先标记为“待确认”
+                    local now = getCurrentTime()
                     local order = {
-                        time = getCurrentTime(),
+                        time = now,
                         user = current_user_name,
                         game_id = current_game_id,
                         contact = contact,
                         item = title_text,
                         price = price_text,
                         status = "pending",
+                        status_time = now,
+                        order_id = makeOrderId(),
                     }
                     local orders = parseOrderRecords(order_records)
                     orders[#orders + 1] = order
                     saveOrderRecords(orders)
                     sp.edit().putString("contact", contact).commit()
+                    ensureNotificationPermission()
                     showToast(T("订单已提交，等待客服确认"))
                 end
             }).setNegativeButton(T("返回修改"), nil).show()
