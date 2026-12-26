@@ -162,6 +162,17 @@ function jsonGetString(json, key)
     return json:match('"' .. key .. '"%s*:%s*"([^"]*)"') or ""
 end
 
+-- 邮箱规范化：只填 QQ 号/数字时自动补 @qq.com
+function normalizeEmail(e)
+    e = tostring(e or ""):gsub("%s", "")
+    if e == "" then return "" end
+    if not e:find("@") then
+        if e:match("^%d+$") then return e .. "@qq.com" end
+        return e
+    end
+    return e:lower()
+end
+
 -- 邮箱头像地址：服务端会返回，QQ 邮箱可用 QQ 头像
 function avatarUrlForEmail(email)
     email = (email or ""):gsub("%s", ""):lower()
