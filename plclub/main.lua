@@ -2197,15 +2197,10 @@ showLoginScreen = function()
                     current_user_name = sp.getString("username", "")
                     current_game_id = sp.getString("game_id", "")
                     login_verified = true
-                    pending_login_account = acc
-                    pending_login_password = code
-                    if current_user_name ~= "" and current_game_id ~= "" then
-                        pending_login_account = ""
-                        pending_login_password = ""
-                        loadMainUI("home")
-                    else
-                        showRegisterScreen()
-                    end
+                    pending_login_account = ""
+                    pending_login_password = ""
+                    -- 登录验证通过：直接进入语言选择界面
+                    showLanguageScreen(function() loadMainUI("home") end)
                 else
                     showToast("验证码不正确或已过期")
                 end
