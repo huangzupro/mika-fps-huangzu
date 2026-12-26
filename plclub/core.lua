@@ -2359,6 +2359,13 @@ function setContentViewWithSnow(content)
         local snowLayer = FrameLayout(activity)
         snowLayer.setClickable(false)
         snowLayer.setFocusable(false)
+        snowLayer.setFocusableInTouchMode(false)
+        -- 雪层只是装饰，不能拦截触摸，否则下面的按钮点不到
+        pcall(function()
+            snowLayer.setOnTouchListener(function(v, ev)
+                return false
+            end)
+        end)
         wrapper.addView(snowLayer, FrameLayout.LayoutParams(-1, -1))
         activity.setContentView(wrapper)
         applyFullScreen()
