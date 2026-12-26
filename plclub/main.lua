@@ -2214,32 +2214,89 @@ function enterApp()
     local style = sp.getString("splash_style", "classic")
     if not isVipValid() then style = "classic" end
     playSplash(style, function()
-        if current_user_name ~= "" and current_game_id ~= "" then
+        if current_user_name ~= "" then
             loadMainUI("home")
         else
-            showLoginScreen()
+            showNameScreen()
         end
     end)
 end
 
+-- 极简登录：填一个名字就能进
+function showNameScreen()
+    local page = LinearLayout(activity)
+    page.setOrientation(LinearLayout.VERTICAL)
+    page.setBackgroundColor(Color.parseColor(color_bg))
+    page.setGravity(Gravity.CENTER)
+    page.setPadding(dp(40), dp(40), dp(40), dp(40))
+
+    local title = TextView(activity)
+    title.setText("PL 电竞")
+    title.setTextColor(Color.parseColor(color_text_main))
+    title.setTextSize(30)
+    title.setTypeface(nil, Typeface.BOLD)
+    title.setGravity(Gravity.CENTER)
+    page.addView(title)
+
+    local sub = TextView(activity)
+    sub.setText("输入一个名字，直接开始")
+    sub.setTextColor(Color.parseColor(color_text_sub))
+    sub.setTextSize(13)
+    sub.setGravity(Gravity.CENTER)
+    sub.setPadding(0, dp(8), 0, dp(30))
+    page.addView(sub)
+
+    local name_input = EditText(activity)
+    styleInput(name_input)
+    name_input.setHint("你的名字 / 昵称")
+    name_input.setTextColor(Color.parseColor(color_text_main))
+    name_input.setSingleLine(true)
+    if current_user_name ~= "" then name_input.setText(current_user_name) end
+    page.addView(name_input, LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(110)))
+
+    local btn = Button(activity)
+    btn.setText("进入")
+    btn.setTextColor(Color.WHITE)
+    btn.setBackgroundColor(Color.parseColor(color_qq))
+    local lp_btn = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120))
+    lp_btn.setMargins(0, dp(30), 0, 0)
+    page.addView(btn, lp_btn)
+
+    btn.onClick = function()
+        local name = name_input.getText().toString():trim()
+        if name == "" then
+            showToast("请输入名字")
+            return
+        end
+        current_user_name = name
+        sp.edit()
+            .putString("username", name)
+            .putString("account", name)
+            .commit()
+        loadMainUI("home")
+    end
+
+    setContentViewWithSnow(page)
+end
+
 -- 启动：先做服务器认证，认证通过再进入 PL卡密 入口页
 local function startAfterAuth()
-    local function enterLogin()
-        if current_user_name ~= "" and current_game_id ~= "" then
+    local function enterAppNow()
+        if current_user_name ~= "" then
             loadMainUI("home")
         else
-            showLoginScreen()
+            showNameScreen()
         end
     end
     verifyServerAuth(function(ok, msg)
         if not ok then
-            -- 认证失败：提示但继续（避免断网完全用不了）
             showToast(msg or "服务器认证失败")
         end
         if not sp.getBoolean("lang_chosen", false) then
-            showLanguageScreen(function() enterLogin() end)
+            showLanguageScreen(function() enterAppNow() end)
         else
-            enterLogin()
+            enterAppNow()
         end
     end)
 end
