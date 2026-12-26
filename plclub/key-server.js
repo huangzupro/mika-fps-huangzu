@@ -643,8 +643,17 @@ export default {
       var nickname = str(b.nickname, 24);
       if (!validEmail(email)) return fail("邮箱格式不正确", 400);
       if (pwd.length < 6) return fail("密码至少 6 位", 400);
-      var ex = await env.DB.prepare("SELECT email FROM users WHERE email = ?").bind(email).first();
-      if (ex) return fail("该邮箱已注册，请直接登录", 409);
+      var ex = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
+      if (ex) {
+        // 邮箱已存在：密码正确就当作登录成功，避免“已注册”死循环
+        var exH = await hashPwd(ex.salt, pwd);
+        if (exH !== ex.pwd_hash) return fail("该邮箱已注册，密码不对", 409);
+        var exAvatar = ex.avatar_url || qqAvatarFor(email) || avatarFor(email);
+        if (nickname !== "") {
+          await env.DB.prepare("UPDATE users SET nickname = ? WHERE email = ?").bind(nickname, email).run();
+        }
+        return json({ ok: 1, email: email, nickname: nickname !== "" ? nickname : (ex.nickname || ""), avatar: exAvatar });
+      }
       var salt = crypto.randomUUID();
       var h = await hashPwd(salt, pwd);
       var avatar = qqAvatarFor(email) || avatarFor(email);
@@ -661,8 +670,19 @@ export default {
       var email = str(b.email, 120).toLowerCase();
       var pwd = typeof b.password === "string" ? b.password : "";
       if (!validEmail(email)) return fail("邮箱格式不正确", 400);
+      if (pwd.length < 6) return fail("密码至少 6 位", 400);
       var u = await env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
-      if (!u) return fail("该邮箱还没注册，请先注册", 404);
+      if (!u) {
+        // 该邮箱还没注册：自动注册（登录/注册一体）
+        var saltN = crypto.randomUUID();
+        var hN = await hashPwd(saltN, pwd);
+        var nickN = str(b.nickname, 24);
+        var avatarN = qqAvatarFor(email) || avatarFor(email);
+        await env.DB.prepare(
+          "INSERT INTO users(email, salt, pwd_hash, nickname, avatar_url, created_at, last_login) VALUES(?,?,?,?,?,?,?)"
+        ).bind(email, saltN, hN, nickN, avatarN, Date.now(), Date.now()).run();
+        return json({ ok: 1, email: email, nickname: nickN, avatar: avatarN, created: true });
+      }
       var h2 = await hashPwd(u.salt, pwd);
       if (h2 !== u.pwd_hash) return fail("邮箱或密码错误", 403);
       var avatar2 = u.avatar_url || qqAvatarFor(email) || avatarFor(email);
