@@ -1937,18 +1937,7 @@ showRegisterScreen = function()
             return
         end
 
-        local saved_acc = sp.getString("account", "")
-        if saved_acc ~= "" and saved_acc ~= acc then
-            AlertDialog.Builder(activity)
-                .setTitle(T("注册新账号"))
-                .setMessage(T("本机已有账号，注册会用新账号替换它（订单和 VIP 保留），继续吗？"))
-                .setPositiveButton(T("继续"), {
-                    onClick = function() doRegister(acc, pwd, name, game_id) end
-                })
-                .setNegativeButton(T("取消"), nil)
-                .show()
-            return
-        end
+        -- 不再弹「本机已有账号」确认框（弹窗按钮回调在部分 AndLua 版本不生效），直接保存档案
         doRegister(acc, pwd, name, game_id)
     end
     setContentViewWithSnow(reg_page)
