@@ -1825,7 +1825,7 @@ showRegisterScreen = function()
     end
 
     btn_finish.onClick = function()
-        local acc = account_input.getText().toString()
+        local acc = normalizeEmail(account_input.getText().toString())
         local pwd = pwd_input.getText().toString()
         local name = name_input.getText().toString()
         local game_id = game_id_input.getText().toString()
@@ -2026,7 +2026,7 @@ showLoginScreen = function()
     login_layout.addView(btn_login, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130))
 
     btn_login.onClick = function()
-        local acc = account_input.getText().toString():trim()
+        local acc = normalizeEmail(account_input.getText().toString())
         local pwd = pwd_input.getText().toString():trim()
         if acc == "" or pwd == "" then
             showToast("请输入邮箱和密码")
