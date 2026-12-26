@@ -1361,7 +1361,7 @@ function buildSettingsLayout()
     loadMainUI("settings")
   end)
 
-  createSettingRow(T("更改俱乐部名称"), T("当前：") .. (current_user_name ~= "" and current_user_name or T("未设置")), "✎", function()
+  createSettingRow(T("更改俱乐部名称"), "<点击输入你的名字>", "✎", function()
     local input = EditText(activity)
     styleInput(input)
     input.setText(current_user_name)
@@ -1468,7 +1468,7 @@ function buildSettingsLayout()
         sp.edit().remove("username").remove("game_id").commit()
         current_user_name = ""
         current_game_id = ""
-        showNameScreen()
+        loadMainUI("home")
       end
     }).setNegativeButton(T("取消"), nil).show()
   end
@@ -1886,22 +1886,14 @@ function enterApp()
   local style = sp.getString("splash_style", "classic")
   if not isVipValid() then style = "classic" end
   playSplash(style, function()
-    if current_user_name ~= "" then
-      loadMainUI("home")
-     else
-      showNameScreen()
-    end
+    loadMainUI("home")
   end)
 end
 
 -- 启动：先做服务器认证，认证通过再进入 PL卡密 入口页
 local function startAfterAuth()
   local function enterLogin()
-    if current_user_name ~= "" then
-      loadMainUI("home")
-     else
-      showNameScreen()
-    end
+    loadMainUI("home")
   end
   verifyServerAuth(function(ok, msg)
     if not ok then
