@@ -5,7 +5,7 @@
 require "core"
 
 -- ==========================================
--- 6.0 统一的页面头部（标题 + 英文小标 + 可选徽章 + 新春横幅 ）
+-- 6.0 统一的页面头部（标题 + 英文小标 + 可选徽章 + 新春横幅）
 -- ==========================================
 function pageHeader(parent, title_str, sub_str, right_badge, top_pad)
     local head_box = LinearLayout(activity)
@@ -1702,6 +1702,10 @@ loadMainUI = function(active_tab)
     setContentViewWithSnow(root_layout)
 end
 
+
+-- 登录验证码已验证通过（补档案时不再重复验证）
+login_verified = false
+
 -- ==========================================
 -- 9. 注册与登录
 -- ==========================================
@@ -1864,6 +1868,24 @@ showRegisterScreen = function()
     reg_layout.addView(btn_finish, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130))
 
     local function doRegister(acc, pwd, name, game_id)
+        -- 已经通过登录验证码验证过：直接保存档案，不再重复验证
+        if login_verified then
+            local avatar = avatarUrlForEmail(acc)
+            current_user_name = name
+            current_game_id = game_id
+            local editor = sp.edit()
+            editor.putString("username", current_user_name)
+            editor.putString("game_id", current_game_id)
+            editor.putString("account", acc)
+            editor.putString("password", pwd)
+            editor.putString("avatar_url", avatar)
+            editor.commit()
+            pending_login_account = ""
+            pending_login_password = ""
+            login_verified = false
+            loadMainUI("home")
+            return
+        end
         local code = code_input.getText().toString():trim()
         if code == "" then
             showToast("请输入邮箱验证码")
@@ -1906,7 +1928,7 @@ showRegisterScreen = function()
             showToast("请输入邮箱账号")
             return
         end
-        if #pwd < 6 then
+        if not login_verified and #pwd < 6 then
             showToast("密码至少 6 位")
             return
         end
@@ -2185,6 +2207,7 @@ showLoginScreen = function()
                         .commit()
                     current_user_name = sp.getString("username", "")
                     current_game_id = sp.getString("game_id", "")
+                    login_verified = true
                     pending_login_account = acc
                     pending_login_password = code
                     if current_user_name ~= "" and current_game_id ~= "" then
