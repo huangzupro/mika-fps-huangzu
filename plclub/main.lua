@@ -2243,27 +2243,35 @@ function showNameScreen()
     sub.setTextColor(Color.parseColor(color_text_sub))
     sub.setTextSize(13)
     sub.setGravity(Gravity.CENTER)
-    sub.setPadding(0, dp(8), 0, dp(30))
+    sub.setPadding(0, dp(8), 0, dp(24))
     page.addView(sub)
 
+    -- 扁平输入框：高度缩到 58，内边距 8
     local name_input = EditText(activity)
     styleInput(name_input)
+    name_input.setPadding(dp(14), dp(8), dp(14), dp(8))
     name_input.setHint("你的名字 / 昵称")
     name_input.setTextColor(Color.parseColor(color_text_main))
+    name_input.setHintTextColor(Color.parseColor(color_text_sub))
     name_input.setSingleLine(true)
+    name_input.setTextSize(15)
     if current_user_name ~= "" then name_input.setText(current_user_name) end
     page.addView(name_input, LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, dp(110)))
+        LinearLayout.LayoutParams.MATCH_PARENT, dp(58)))
 
-    local btn = Button(activity)
+    -- 扁平按钮：用 TextView + pressable（Button 的 onClick 在部分 AndLua 里不触发）
+    local btn = TextView(activity)
     btn.setText("进入")
     btn.setTextColor(Color.WHITE)
-    btn.setBackgroundColor(Color.parseColor(color_qq))
-    local lp_btn = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120))
-    lp_btn.setMargins(0, dp(30), 0, 0)
+    btn.setTextSize(16)
+    btn.setTypeface(nil, Typeface.BOLD)
+    btn.setGravity(Gravity.CENTER)
+    btn.setBackgroundDrawable(roundedBg(color_qq, 14))
+    local lp_btn = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(58))
+    lp_btn.setMargins(0, dp(20), 0, 0)
     page.addView(btn, lp_btn)
 
-    btn.onClick = function()
+    pressable(btn, function()
         local name = name_input.getText().toString():trim()
         if name == "" then
             showToast("请输入名字")
@@ -2275,7 +2283,7 @@ function showNameScreen()
             .putString("account", name)
             .commit()
         loadMainUI("home")
-    end
+    end)
 
     setContentViewWithSnow(page)
 end
