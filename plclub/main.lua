@@ -1767,7 +1767,7 @@ showRegisterScreen = function()
 
     local pwd_input = EditText(activity)
     styleInput(pwd_input)
-    pwd_input.setHint("输入邮箱验证码")
+    pwd_input.setHint("输入密码（至少 6 位）")
     pwd_input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
     pwd_input.setTextColor(Color.parseColor(color_text_main))
     if pending_login_password ~= "" then pwd_input.setText(pending_login_password) end
@@ -1775,73 +1775,6 @@ showRegisterScreen = function()
         LinearLayout.LayoutParams.MATCH_PARENT, dp(110))
     lp_reg_pwd.setMargins(0, dp(20), 0, 0)
     reg_layout.addView(pwd_input, lp_reg_pwd)
-
-    -- 邮箱验证码：输入框 + 发送按钮
-    local code_row = LinearLayout(activity)
-    code_row.setOrientation(LinearLayout.HORIZONTAL)
-    local lp_code_row = LinearLayout.LayoutParams(
-        LinearLayout.LayoutParams.MATCH_PARENT, dp(110))
-    lp_code_row.setMargins(0, dp(20), 0, 0)
-    reg_layout.addView(code_row, lp_code_row)
-
-    local code_input = EditText(activity)
-    styleInput(code_input)
-    code_input.setHint("邮箱验证码")
-    code_input.setTextColor(Color.parseColor(color_text_main))
-    code_input.setInputType(InputType.TYPE_CLASS_NUMBER)
-    code_row.addView(code_input, LinearLayout.LayoutParams(0, dp(110), 1))
-
-    local btn_sendcode = Button(activity)
-    btn_sendcode.setText("获取验证码")
-    btn_sendcode.setTextColor(Color.WHITE)
-    btn_sendcode.setBackgroundColor(Color.parseColor(color_qq))
-    btn_sendcode.setTextSize(13)
-    local lp_send = LinearLayout.LayoutParams(dp(120), dp(110))
-    lp_send.setMargins(dp(10), 0, 0, 0)
-    code_row.addView(btn_sendcode, lp_send)
-
-    -- 发送验证码（60 秒冷却）
-    local countdown = 0
-    local function startCountdown()
-        countdown = 60
-        btn_sendcode.setEnabled(false)
-        btn_sendcode.setText("60s")
-        local function tick()
-            countdown = countdown - 1
-            if countdown <= 0 then
-                btn_sendcode.setEnabled(true)
-                btn_sendcode.setText("获取验证码")
-                return
-            end
-            btn_sendcode.setText(countdown .. "s")
-            Handler().postDelayed(Runnable({run = tick}), 1000)
-        end
-        Handler().postDelayed(Runnable({run = tick}), 1000)
-    end
-
-    btn_sendcode.onClick = function()
-        local acc = account_input.getText().toString():trim()
-        if not acc:find("@") then
-            showToast("请输入邮箱账号")
-            return
-        end
-        showToast("发送中…")
-        sendEmailCode(acc, "login", function(ok, json)
-            if ok then
-                local dev = jsonGetString(json, "devCode")
-                if dev ~= "" and dev ~= nil then
-                    -- 未配置邮件服务时，验证码直接返回
-                    showToast("验证码：" .. dev)
-                    code_input.setText(dev)
-                else
-                    showToast("验证码已发送到邮箱")
-                end
-                startCountdown()
-            else
-                showToast("发送失败，请稍后再试")
-            end
-        end)
-    end
 
     local name_input = EditText(activity)
     styleInput(name_input)
@@ -1868,9 +1801,14 @@ showRegisterScreen = function()
     reg_layout.addView(btn_finish, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 130))
 
     local function doRegister(acc, pwd, name, game_id)
-        -- 已经通过登录验证码验证过：直接保存档案，不再重复验证
-        if login_verified then
-            local avatar = avatarUrlForEmail(acc)
+        showToast("注册中…")
+        userRegister(acc, pwd, name, "", function(ok, json)
+            if not ok then
+                showToast("注册失败（可能邮箱已注册）")
+                return
+            end
+            local avatar = jsonGetString(json, "avatar")
+            if avatar == "" then avatar = avatarUrlForEmail(acc) end
             current_user_name = name
             current_game_id = game_id
             local editor = sp.edit()
@@ -1882,37 +1820,8 @@ showRegisterScreen = function()
             editor.commit()
             pending_login_account = ""
             pending_login_password = ""
-            login_verified = false
-            loadMainUI("home")
-            return
-        end
-        local code = code_input.getText().toString():trim()
-        if code == "" then
-            showToast("请输入邮箱验证码")
-            return
-        end
-        showToast("验证中…")
-        httpPostJson(KEY_SERVER .. "/api/verify",
-            '{"email":"' .. acc:gsub('"', '\\"') .. '","code":"' .. code:gsub('"', '\\"') .. '"}',
-            function(ok)
-                if not ok then
-                    showToast("验证码不正确或已过期")
-                    return
-                end
-                local avatar = avatarUrlForEmail(acc)
-                current_user_name = name
-                current_game_id = game_id
-                local editor = sp.edit()
-                editor.putString("username", current_user_name)
-                editor.putString("game_id", current_game_id)
-                editor.putString("account", acc)
-                editor.putString("password", pwd)
-                editor.putString("avatar_url", avatar)
-                editor.commit()
-                pending_login_account = ""
-                pending_login_password = ""
-                loadMainUI("home")
-            end)
+            showLanguageScreen(function() loadMainUI("home") end)
+        end)
     end
 
     btn_finish.onClick = function()
@@ -1928,7 +1837,7 @@ showRegisterScreen = function()
             showToast("请输入邮箱账号")
             return
         end
-        if not login_verified and #pwd < 6 then
+        if #pwd < 6 then
             showToast("密码至少 6 位")
             return
         end
@@ -2100,69 +2009,15 @@ showLoginScreen = function()
     account_input.setTextColor(Color.parseColor(color_text_main))
     login_layout.addView(account_input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 120))
 
-    -- 验证码输入 + 获取验证码按钮
-    local code_row = LinearLayout(activity)
-    code_row.setOrientation(LinearLayout.HORIZONTAL)
-    local lp_code_row = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 120)
-    lp_code_row.setMargins(0, 30, 0, 60)
-    login_layout.addView(code_row, lp_code_row)
-
+    -- 密码输入框
     local pwd_input = EditText(activity)
     styleInput(pwd_input)
-    pwd_input.setHint("输入邮箱验证码")
-    pwd_input.setInputType(InputType.TYPE_CLASS_NUMBER)
+    pwd_input.setHint("输入密码")
+    pwd_input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD)
     pwd_input.setTextColor(Color.parseColor(color_text_main))
-    code_row.addView(pwd_input, LinearLayout.LayoutParams(0, 120, 1))
-
-    local btn_getcode = Button(activity)
-    btn_getcode.setText("获取验证码")
-    btn_getcode.setTextColor(Color.WHITE)
-    btn_getcode.setBackgroundColor(Color.parseColor(color_qq))
-    btn_getcode.setTextSize(13)
-    local lp_get = LinearLayout.LayoutParams(dp(120), 120)
-    lp_get.setMargins(dp(10), 0, 0, 0)
-    code_row.addView(btn_getcode, lp_get)
-
-    local login_cd = 0
-    local function loginCountdown()
-        login_cd = 60
-        btn_getcode.setEnabled(false)
-        btn_getcode.setText("60s")
-        local function tick()
-            login_cd = login_cd - 1
-            if login_cd <= 0 then
-                btn_getcode.setEnabled(true)
-                btn_getcode.setText("获取验证码")
-                return
-            end
-            btn_getcode.setText(login_cd .. "s")
-            Handler().postDelayed(Runnable({run = tick}), 1000)
-        end
-        Handler().postDelayed(Runnable({run = tick}), 1000)
-    end
-
-    btn_getcode.onClick = function()
-        local acc = account_input.getText().toString():trim()
-        if not acc:find("@") then
-            showToast("请输入邮箱账号")
-            return
-        end
-        showToast("发送中…")
-        sendEmailCode(acc, "login", function(ok, json)
-            if ok then
-                local dev = jsonGetString(json, "devCode")
-                if dev ~= "" and dev ~= nil then
-                    showToast("验证码：" .. dev)
-                    pwd_input.setText(dev)
-                else
-                    showToast("验证码已发送到邮箱")
-                end
-                loginCountdown()
-            else
-                showToast("发送失败，请稍后再试")
-            end
-        end)
-    end
+    local lp_pwd = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 120)
+    lp_pwd.setMargins(0, 30, 0, 60)
+    login_layout.addView(pwd_input, lp_pwd)
 
     local btn_login = Button(activity)
     btn_login.setText(T("登录并继续"))
@@ -2172,39 +2027,41 @@ showLoginScreen = function()
 
     btn_login.onClick = function()
         local acc = account_input.getText().toString():trim()
-        local code = pwd_input.getText().toString():trim()
-        if acc == "" or code == "" then
-            showToast("请输入邮箱和验证码")
+        local pwd = pwd_input.getText().toString():trim()
+        if acc == "" or pwd == "" then
+            showToast("请输入邮箱和密码")
             return
         end
         if not acc:find("@") then
             showToast("请输入邮箱账号")
             return
         end
-        showToast("验证中…")
+        showToast("登录中…")
         btn_login.setEnabled(false)
-        httpPostJson(KEY_SERVER .. "/api/verify",
-            '{"email":"' .. acc:gsub('"', '\\"') .. '","code":"' .. code:gsub('"', '\\"') .. '"}',
-            function(ok)
-                btn_login.setEnabled(true)
-                if ok then
-                    local avatar = avatarUrlForEmail(acc)
-                    sp.edit()
-                        .putString("account", acc)
-                        .putString("password", code)
-                        .putString("avatar_url", avatar)
-                        .commit()
-                    current_user_name = sp.getString("username", "")
-                    current_game_id = sp.getString("game_id", "")
-                    login_verified = true
-                    pending_login_account = ""
-                    pending_login_password = ""
-                    -- 登录验证通过：直接进入语言选择界面
-                    showLanguageScreen(function() loadMainUI("home") end)
+        userLogin(acc, pwd, function(ok, json)
+            btn_login.setEnabled(true)
+            if ok then
+                local avatar = jsonGetString(json, "avatar")
+                if avatar == "" then avatar = avatarUrlForEmail(acc) end
+                local nick = jsonGetString(json, "nickname")
+                sp.edit()
+                    .putString("account", acc)
+                    .putString("password", pwd)
+                    .putString("avatar_url", avatar)
+                    .commit()
+                if nick ~= "" then
+                    current_user_name = nick
+                    sp.edit().putString("username", nick).commit()
                 else
-                    showToast("验证码不正确或已过期")
+                    current_user_name = sp.getString("username", "")
                 end
-            end)
+                current_game_id = sp.getString("game_id", "")
+                -- 登录成功：直接进入语言选择界面
+                showLanguageScreen(function() loadMainUI("home") end)
+            else
+                showToast("邮箱或密码错误")
+            end
+        end)
     end
 
     local link_row = LinearLayout(activity)
